@@ -14,11 +14,12 @@ import time
 def get_watered_announcement(count):
     """Generate a rotating playful announcement for watered plants."""
     plant_word = "plant" if count == 1 else "plants"
+    verb = "is" if count == 1 else "are"
     messages = [
         f"All done! {count} thirsty {plant_word} got their drink. Your indoor jungle thanks you!",
         f"Splash! {count} {plant_word} watered and happy. Green thumbs up!",
         f"Hydration complete! {count} {plant_word} marked as watered. Looking fresh!",
-        f"Boom! {count} {plant_word} are fully hydrated and living their best life.",
+        f"Boom! {count} {plant_word} {verb} fully hydrated and living their best life.",
         f"All set! Gave {count} {plant_word} some love. Your screen will be updated shortly.",
         f"Mission accomplished! {count} {plant_word} refreshed and thriving.",
     ]
@@ -47,7 +48,8 @@ def get_wrong_screen_announcement():
 def download_image(url, save_path):
     """Download an image from a URL and save it locally."""
     try:
-        response = requests.get(url, stream=True, timeout=10)
+        headers = {'User-Agent': 'TRMNL-Water-Me-Please/1.0'}
+        response = requests.get(url, headers=headers, stream=True, timeout=10)
         if response.status_code == 200:
             with open(save_path, 'wb') as f:
                 for chunk in response.iter_content(1024):
@@ -102,7 +104,8 @@ def get_plant_image(plant_name):
         title = data['query']['search'][0]['title']
         
         # Get the main image for the title
-        image_url = f"https://en.wikipedia.org/w/api.php?action=query&titles={title}&prop=pageimages&format=json&pithumbsize=500"
+        encoded_title = urllib.parse.quote(title)
+        image_url = f"https://en.wikipedia.org/w/api.php?action=query&titles={encoded_title}&prop=pageimages&format=json&pithumbsize=500"
         response = requests.get(image_url, headers=headers, timeout=10)
         
         if response.status_code != 200 or not response.text.strip():
@@ -142,6 +145,7 @@ VOICEMONKEY_TOKEN = os.getenv("VOICEMONKEY_TOKEN")
 VOICEMONKEY_DEVICE = os.getenv("VOICEMONKEY_DEVICE")
 TIMEZONE = os.getenv("TIMEZONE", "America/New_York").strip() or "America/New_York"
 LOCAL_TZ = ZoneInfo(TIMEZONE)
+ASSET_BRANCH = os.getenv("ASSET_BRANCH", "main").strip() or "main"
 
 def get_local_now():
     """Return the current timezone-aware datetime in the configured local timezone."""
@@ -239,7 +243,60 @@ def is_plant_plugin_active():
         print(f"  ⚠️ Error checking TRMNL device screen state: {e}. Proceeding safely.")
         return True
 
+def send_trmnl_payload(payload):
+    """Send the prepared merge_variables payload to the TRMNL webhook."""
+    items = payload.get("merge_variables", {}).get("items", [])
+    print(f"\nPayload Size: {len(json.dumps(payload))} bytes (Limit: 2048)")
+    print(f"Sending payload to TRMNL Webhook (contains {len(items)} plants)...")
+
+    if not TRMNL_WEBHOOK_URL or "your_uuid_here" in TRMNL_WEBHOOK_URL:
+        if os.getenv("GITHUB_ACTIONS") == "true":
+            print("\nError: TRMNL_WEBHOOK_URL is not configured in GitHub Actions.")
+            sys.exit(1)
+        print("\nSkipping TRMNL Webhook since TRMNL_WEBHOOK_URL is not configured.")
+        return
+
+    try:
+        response = requests.post(
+            TRMNL_WEBHOOK_URL,
+            json=payload,
+            headers={"Content-Type": "application/json"},
+            timeout=15
+        )
+        response.raise_for_status()
+        print("Successfully updated TRMNL plugin!")
+    except requests.exceptions.RequestException as e:
+        resp = getattr(e, "response", None)
+        if resp is not None:
+            print(f"Failed to update TRMNL plugin. Error: {e} | Status: {resp.status_code} | Response: {resp.text}")
+        else:
+            print(f"Failed to update TRMNL plugin. Error: {e}")
+        sys.exit(1)
+
+def _get_cli_arg_value(flag):
+    """Return the value immediately following a CLI flag, or None if not present."""
+    if flag not in sys.argv:
+        return None
+    idx = sys.argv.index(flag)
+    if idx + 1 >= len(sys.argv):
+        print(f"Error: Missing file path argument after {flag}.")
+        sys.exit(1)
+    return sys.argv[idx + 1]
+
 def main():
+    send_payload_path = _get_cli_arg_value("--send-payload")
+    if send_payload_path:
+        try:
+            with open(send_payload_path, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+        except Exception as e:
+            print(f"Error: Failed to load payload from '{send_payload_path}': {e}")
+            sys.exit(1)
+        send_trmnl_payload(payload)
+        return
+
+    prepare_only_path = _get_cli_arg_value("--prepare-only")
+
     # 0. Check for CLI arguments or environment variables
     is_flic_trigger = (
         "--water-all" in sys.argv
@@ -272,8 +329,16 @@ def main():
 
     # --- Flic Trigger: Mark all currently due plants as watered ---
     if is_flic_trigger:
-        print("⚡ Flic Button Trigger Detected: Checking screen context...")
-        if not is_plant_plugin_active():
+        screen_already_verified = os.getenv("SCREEN_VERIFIED", "").strip().lower() == "true"
+        if screen_already_verified:
+            print("⚡ Flic Button Trigger Detected:")
+            print("✅ Screen context already verified by Cloudflare Worker; skipping redundant TRMNL check.")
+            is_active = True
+        else:
+            print("⚡ Flic Button Trigger Detected: Checking screen context...")
+            is_active = is_plant_plugin_active()
+
+        if not is_active:
             print("ℹ️ Button press ignored because Plant Dashboard is not currently on the TRMNL screen.")
             send_voicemonkey_announcement(get_wrong_screen_announcement())
         else:
@@ -410,7 +475,7 @@ def main():
                 # Always download and overwrite to ensure we have the latest user photo
                 if download_image(remote_url, local_path):
                     # Use raw GitHub URL for the final payload
-                    image_url = f"https://raw.githubusercontent.com/damiththa/water-me-please/main/assets/{local_filename}"
+                    image_url = f"https://raw.githubusercontent.com/damiththa/water-me-please/{ASSET_BRANCH}/assets/{local_filename}"
 
             # Build minified item for TRMNL
             formatted_date = "N/A"
@@ -443,33 +508,18 @@ def main():
     
     # 4. Final Payload
     payload = {"merge_variables": {"items": items}}
-    
-    print(f"\nPayload Size: {len(json.dumps(payload))} bytes (Limit: 2048)")
-    print(f"Sending payload to TRMNL Webhook (contains {len(items)} plants)...")
 
-    if not TRMNL_WEBHOOK_URL or "your_uuid_here" in TRMNL_WEBHOOK_URL:
-        if os.getenv("GITHUB_ACTIONS") == "true":
-            print("\nError: TRMNL_WEBHOOK_URL is not configured in GitHub Actions.")
+    if prepare_only_path:
+        try:
+            with open(prepare_only_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f)
+        except Exception as e:
+            print(f"Error: Failed to write payload to '{prepare_only_path}': {e}")
             sys.exit(1)
-        print("\nSkipping TRMNL Webhook since TRMNL_WEBHOOK_URL is not configured.")
+        print(f"\nPrepared TRMNL payload ({len(json.dumps(payload))} bytes, {len(items)} plants) saved to {prepare_only_path}")
         return
 
-    try:
-        response = requests.post(
-            TRMNL_WEBHOOK_URL,
-            json=payload,
-            headers={"Content-Type": "application/json"},
-            timeout=15
-        )
-        response.raise_for_status()
-        print("Successfully updated TRMNL plugin!")
-    except requests.exceptions.RequestException as e:
-        resp = getattr(e, "response", None)
-        if resp is not None:
-            print(f"Failed to update TRMNL plugin. Error: {e} | Status: {resp.status_code} | Response: {resp.text}")
-        else:
-            print(f"Failed to update TRMNL plugin. Error: {e}")
-        sys.exit(1)
+    send_trmnl_payload(payload)
 
 if __name__ == "__main__":
     main()

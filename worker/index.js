@@ -30,14 +30,15 @@ export default {
     }
 
     try {
-      const trmnlKey = env.TRMNL_DEVICE_API_KEY;
-      const pluginId = env.TRMNL_PLUGIN_ID;
+      const trmnlKey = (env.TRMNL_DEVICE_API_KEY || "").trim();
+      const pluginId = (env.TRMNL_PLUGIN_ID || "").trim();
       const eventType = env.EVENT_TYPE || "flic_water_all_dev";
 
       console.log(`Processing Flic trigger for event: ${eventType}`);
 
       // 1. Query TRMNL current display API (Checks active screen in ~100ms)
       let filename = "";
+      let allIdentifiers = "";
       if (trmnlKey) {
         try {
           const trmnlRes = await fetch("https://trmnl.com/api/display/current", {
@@ -47,6 +48,9 @@ export default {
           if (trmnlRes.ok) {
             const data = await trmnlRes.json();
             filename = (data.filename || data.image_name || "").toLowerCase();
+            const imageUrl = (data.image_url || "").toLowerCase();
+            const pluginUuid = (data.plugin_uuid || "").toLowerCase();
+            allIdentifiers = `${filename} ${imageUrl} ${pluginUuid}`;
             console.log(`Active TRMNL screen: ${filename}`);
           } else {
             console.warn(`Could not fetch TRMNL screen state: HTTP ${trmnlRes.status}`);
@@ -61,9 +65,12 @@ export default {
       if (!trmnlKey) {
         isMatch = true;
       } else if (pluginId) {
-        isMatch = filename.includes(pluginId.toLowerCase());
+        isMatch = allIdentifiers.includes(pluginId.toLowerCase());
       } else {
-        isMatch = filename.includes("plugin-") || filename.includes("custom-") || filename.includes("water");
+        isMatch =
+          allIdentifiers.includes("plugin-") ||
+          allIdentifiers.includes("custom-") ||
+          allIdentifiers.includes("water");
       }
 
       if (!isMatch) {
@@ -108,10 +115,28 @@ export default {
           "Accept": "application/vnd.github+json",
           "User-Agent": "Cloudflare-Worker-Flic-Proxy",
         },
-        body: JSON.stringify({ event_type: eventType }),
+        body: JSON.stringify({
+          event_type: eventType,
+          client_payload: { screen_verified: true },
+        }),
       });
 
       console.log(`GitHub Action dispatch status: ${ghRes.status}`);
+
+      if (!ghRes.ok) {
+        return new Response(
+          JSON.stringify({
+            status: "dispatch_failed",
+            event_type: eventType,
+            github_dispatch_status: ghRes.status,
+            voicemonkey: vmResult,
+          }),
+          {
+            status: 502,
+            headers: { "Content-Type": "application/json" },
+          }
+        );
+      }
 
       return new Response(
         JSON.stringify({

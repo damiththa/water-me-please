@@ -13,7 +13,6 @@
     justify-content: center;
   }
   .grid-4 { grid-template-columns: repeat(4, minmax(0, 170px)); }
-  .grid-5 { grid-template-columns: repeat(5, minmax(0, 140px)); }
 
   .item { 
     border: 3px solid #000; border-radius: 8px;
@@ -309,7 +308,7 @@
     </div>
   {% else %}
     <!-- Standard Compact Grid -->
-    <div class="grid {% if count > 8 %}grid-5{% else %}grid-4{% endif %}">
+    <div class="grid grid-4">
       {% for item in items %}
         <div class="item {% if item.o %}overdue{% endif %}">
           <div class="thirsty-flag">💧</div>
@@ -329,6 +328,6 @@
 
   <div class="footer">
     <span class="footer-title">🌿 PLANT WATERING DASHBOARD</span>
-    <span class="footer-count">{{ count }} PLANTS NEED ATTENTION</span>
+    <span class="footer-count">{{ count }} {% if count == 1 %}PLANT NEEDS{% else %}PLANTS NEED{% endif %} ATTENTION</span>
   </div>
 </div>

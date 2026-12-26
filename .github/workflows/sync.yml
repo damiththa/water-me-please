@@ -54,7 +54,9 @@ jobs:
           VOICEMONKEY_DEVICE: ${{ secrets.VOICEMONKEY_DEVICE }}
           EVENT_TYPE: ${{ github.event.action }}
           WATER_ALL: ${{ github.event.inputs.water_all }}
-        run: python sync.py
+          SCREEN_VERIFIED: ${{ github.event.client_payload.screen_verified }}
+          ASSET_BRANCH: ${{ (github.event_name == 'repository_dispatch' && github.event.action == 'flic_water_all_dev') && 'dev' || github.ref_name }}
+        run: python sync.py --prepare-only /tmp/trmnl_payload.json
 
 
       - name: Commit and Push Assets
@@ -63,3 +65,8 @@ jobs:
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git add assets/
           git diff --quiet && git diff --staged --quiet || (git commit -m "Automated: update plant assets" && git push)
+
+      - name: Send payload to TRMNL
+        env:
+          TRMNL_WEBHOOK_URL: ${{ secrets.TRMNL_WEBHOOK_URL }}
+        run: python sync.py --send-payload /tmp/trmnl_payload.json
