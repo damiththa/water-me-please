@@ -6,7 +6,8 @@ import re
 import random
 from pyairtable import Api
 from dotenv import load_dotenv
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 import urllib.parse
 import time
 
@@ -139,6 +140,28 @@ TRMNL_DEVICE_API_KEY = os.getenv("TRMNL_DEVICE_API_KEY")
 TRMNL_PLUGIN_ID = os.getenv("TRMNL_PLUGIN_ID", "").strip()
 VOICEMONKEY_TOKEN = os.getenv("VOICEMONKEY_TOKEN")
 VOICEMONKEY_DEVICE = os.getenv("VOICEMONKEY_DEVICE")
+TIMEZONE = os.getenv("TIMEZONE", "America/New_York").strip() or "America/New_York"
+LOCAL_TZ = ZoneInfo(TIMEZONE)
+
+def get_local_now():
+    """Return the current timezone-aware datetime in the configured local timezone."""
+    return datetime.now(LOCAL_TZ)
+
+def parse_airtable_timestamp_to_local_date(raw_ts):
+    """Convert an Airtable ISO 8601 UTC timestamp (or YYYY-MM-DD string) to local YYYY-MM-DD."""
+    if not raw_ts:
+        return get_local_now().strftime("%Y-%m-%d")
+    raw_str = str(raw_ts).strip()
+    if "T" in raw_str:
+        try:
+            normalized = raw_str[:-1] + "+00:00" if raw_str.endswith("Z") else raw_str
+            dt = datetime.fromisoformat(normalized)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(LOCAL_TZ).strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+    return raw_str[:10]
 
 def send_voicemonkey_announcement(speech_text):
     """Send a dynamic TTS announcement to VoiceMonkey (supports SSML tags)."""
@@ -228,7 +251,7 @@ def main():
     # 1. Validate configuration
     if not all([AIRTABLE_API_KEY, AIRTABLE_BASE_ID, AIRTABLE_TABLE_NAME]):
         print("Error: Missing required Airtable environment variables. Please check your .env file.")
-        return
+        sys.exit(1)
 
     print(f"Fetching data from Airtable base '{AIRTABLE_BASE_ID}', table '{AIRTABLE_TABLE_NAME}'...")
 
@@ -245,7 +268,7 @@ def main():
         records = table.all()
     except Exception as e:
         print(f"Failed to fetch from Airtable: {e}")
-        return
+        sys.exit(1)
 
     # --- Flic Trigger: Mark all currently due plants as watered ---
     if is_flic_trigger:
@@ -256,8 +279,9 @@ def main():
         else:
             print("Processing 'Water All Due Plants'...")
             flic_updates = []
-            today_str = datetime.now().strftime("%Y-%m-%d")
-            today_date = datetime.now().date()
+            now_local = get_local_now()
+            today_str = now_local.strftime("%Y-%m-%d")
+            today_date = now_local.date()
 
             for record in records:
                 fields = record.get("fields", {})
@@ -277,7 +301,7 @@ def main():
                     freq_str = fields.get("Frequency")
                     days = parse_frequency(freq_str) or 7 # Default to 7 days if frequency unspecified
 
-                    next_dt = datetime.now() + timedelta(days=days)
+                    next_dt = today_date + timedelta(days=days)
                     flic_updates.append({
                         "id": record["id"],
                         "fields": {
@@ -297,6 +321,7 @@ def main():
                     send_voicemonkey_announcement(get_watered_announcement(len(flic_updates)))
                 except Exception as e:
                     print(f"Failed to update Airtable for Flic trigger: {e}")
+                    sys.exit(1)
             else:
                 print("ℹ️  No plants currently due for watering. Duplicate press ignored safely.")
                 send_voicemonkey_announcement(get_no_plants_announcement())
@@ -310,13 +335,9 @@ def main():
             print(f"Maintenance: {plant_name} marked as watered. Updating dates...")
             
             # 1. Determine the "Last Watered" date
-            # Use the hidden modified date if available, else today
+            # Use the hidden modified date if available, else today (in local timezone)
             raw_hidden_date = fields.get("Watered Date Hidden")
-            if raw_hidden_date:
-                # Airtable modified time is ISO 8601 string (UTC)
-                new_last_watered = raw_hidden_date[:10] # Just the date YYYY-MM-DD
-            else:
-                new_last_watered = datetime.now().strftime("%Y-%m-%d")
+            new_last_watered = parse_airtable_timestamp_to_local_date(raw_hidden_date)
             
             # 2. Calculate "Next Watering Date"
             freq_str = fields.get("Frequency")
@@ -345,10 +366,12 @@ def main():
             records = table.all()
         except Exception as e:
             print(f"Failed to update Airtable maintenance: {e}")
+            sys.exit(1)
 
     # 3. Transform the data for TRMNL
     # (Customize this logic based on your specific Airtable columns)
     items = []
+    today = get_local_now().date()
     for record in records:
         fields = record.get("fields", {})
         
@@ -363,7 +386,6 @@ def main():
             try:
                 # Assuming YYYY-MM-DD format from Airtable
                 next_date = datetime.strptime(next_watering, "%Y-%m-%d").date()
-                today = datetime.now().date()
                 if (next_date - today).days <= 0:
                     is_starving = True
             except ValueError:
@@ -397,8 +419,8 @@ def main():
                 try:
                     d = datetime.strptime(next_watering, "%Y-%m-%d")
                     formatted_date = f"{d.month}/{d.day}"
-                    is_overdue = d.date() < datetime.now().date()
-                except:
+                    is_overdue = d.date() < today
+                except ValueError:
                     formatted_date = next_watering[-5:].replace("-", "/")
 
             item_data = {
@@ -426,6 +448,9 @@ def main():
     print(f"Sending payload to TRMNL Webhook (contains {len(items)} plants)...")
 
     if not TRMNL_WEBHOOK_URL or "your_uuid_here" in TRMNL_WEBHOOK_URL:
+        if os.getenv("GITHUB_ACTIONS") == "true":
+            print("\nError: TRMNL_WEBHOOK_URL is not configured in GitHub Actions.")
+            sys.exit(1)
         print("\nSkipping TRMNL Webhook since TRMNL_WEBHOOK_URL is not configured.")
         return
 
@@ -433,12 +458,18 @@ def main():
         response = requests.post(
             TRMNL_WEBHOOK_URL,
             json=payload,
-            headers={"Content-Type": "application/json"}
+            headers={"Content-Type": "application/json"},
+            timeout=15
         )
         response.raise_for_status()
         print("Successfully updated TRMNL plugin!")
     except requests.exceptions.RequestException as e:
-        print(f"Failed to update TRMNL plugin. Error: {e}")
+        resp = getattr(e, "response", None)
+        if resp is not None:
+            print(f"Failed to update TRMNL plugin. Error: {e} | Status: {resp.status_code} | Response: {resp.text}")
+        else:
+            print(f"Failed to update TRMNL plugin. Error: {e}")
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()
