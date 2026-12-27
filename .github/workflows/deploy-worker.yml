@@ -32,9 +32,11 @@ jobs:
             TRMNL_PLUGIN_ID
             VOICEMONKEY_TOKEN
             VOICEMONKEY_DEVICE
+            FLIC_WEBHOOK_SECRET
         env:
           GITHUB_PAT: ${{ secrets.PAT_GITHUB || secrets.GITHUB_TOKEN }}
           TRMNL_DEVICE_API_KEY: ${{ secrets.TRMNL_DEVICE_API_KEY }}
           TRMNL_PLUGIN_ID: ${{ secrets.TRMNL_PLUGIN_ID }}
           VOICEMONKEY_TOKEN: ${{ secrets.VOICEMONKEY_TOKEN }}
           VOICEMONKEY_DEVICE: ${{ secrets.VOICEMONKEY_DEVICE }}
+          FLIC_WEBHOOK_SECRET: ${{ secrets.FLIC_WEBHOOK_SECRET }}

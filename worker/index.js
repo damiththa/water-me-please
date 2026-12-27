@@ -1,3 +1,17 @@
+function timingSafeEqual(a, b) {
+  const encoder = new TextEncoder();
+  const aBytes = encoder.encode(a);
+  const bBytes = encoder.encode(b);
+  if (aBytes.length !== bBytes.length) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < aBytes.length; i++) {
+    diff |= aBytes[i] ^ bBytes[i];
+  }
+  return diff === 0;
+}
+
 async function sendVoiceMonkeyAnnouncement(env, speechText) {
   if (!env.VOICEMONKEY_TOKEN || !env.VOICEMONKEY_DEVICE) {
     console.warn("VoiceMonkey token or device not configured.");
@@ -25,8 +39,41 @@ async function sendVoiceMonkeyAnnouncement(env, speechText) {
 
 export default {
   async fetch(request, env) {
-    if (request.method !== "POST" && request.method !== "GET") {
-      return new Response("Method Not Allowed. Send POST or GET.", { status: 405 });
+    if (request.method !== "POST") {
+      return new Response("Method Not Allowed. Send POST.", {
+        status: 405,
+        headers: { "Allow": "POST" },
+      });
+    }
+
+    const expectedSecret = (env.FLIC_WEBHOOK_SECRET || "").trim();
+    if (!expectedSecret) {
+      console.error("FLIC_WEBHOOK_SECRET is not configured on this worker.");
+      return new Response(
+        JSON.stringify({ error: "Server misconfigured: missing webhook secret" }),
+        {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        }
+      );
+    }
+
+    const url = new URL(request.url);
+    const providedSecret = (
+      request.headers.get("X-Flic-Secret") ||
+      url.searchParams.get("key") ||
+      ""
+    ).trim();
+
+    if (!providedSecret || !timingSafeEqual(providedSecret, expectedSecret)) {
+      console.warn("Unauthorized request rejected.");
+      return new Response(
+        JSON.stringify({ error: "Unauthorized" }),
+        {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        }
+      );
     }
 
     try {

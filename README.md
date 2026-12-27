@@ -2,6 +2,21 @@
 
 A private TRMNL plugin that syncs your plant watering schedule from Airtable to your e-ink display, with optional one-press watering via a Flic button, Cloudflare Worker screen guard, and Alexa VoiceMonkey announcements.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    Flic["🔘 Flic Button"] -->|POST + secret| Worker["☁️ Cloudflare Worker"]
+    Worker -->|Check screen| TRMNL["🖥️ TRMNL Display"]
+    Worker -->|Instant speech| Alexa["🔊 Alexa (VoiceMonkey)"]
+    Worker -->|Dispatch| GHA["⚙️ GitHub Actions"]
+    Cron["⏰ Twice-Daily Cron"] --> GHA
+    GHA <-->|Read / Water| Airtable["📋 Airtable"]
+    GHA -->|Commit photos| Assets["🖼️ GitHub Assets"]
+    GHA -->|Push payload| TRMNL
+    GHA -->|Done speech| Alexa
+```
+
 ## Features
 
 - 🌿 **Pulls plant data** from Airtable (due today or overdue plants only)
@@ -13,6 +28,7 @@ A private TRMNL plugin that syncs your plant watering schedule from Airtable to 
   - `1–4 plants` → Spacious landscape grid
   - `5–8 plants` → Compact 4-column grid
 - 🔘 **Instant Flic button watering** via Cloudflare Worker:
+  - Enforces `POST`-only requests protected by a shared secret (`FLIC_WEBHOOK_SECRET`)
   - Checks the active TRMNL screen in ~100ms before dispatching GitHub Actions
   - Announces instant status and rotating completion messages on Alexa via VoiceMonkey v3
   - Passes `screen_verified: true` to GitHub Actions to avoid double screen-check race conditions
@@ -47,7 +63,7 @@ Fill in `.env` with:
 
 This project separates **Development** (`dev` branch / TRMNL Black) and **Production** (`main` branch / TRMNL Grey) using **GitHub Environments**:
 1. Go to **Settings → Environments** in your repo and create `Development` and `Production`.
-2. Add environment secrets (`AIRTABLE_*`, `TRMNL_WEBHOOK_URL`, `TRMNL_DEVICE_API_KEY`, `TRMNL_PLUGIN_ID`, `VOICEMONKEY_TOKEN`, `VOICEMONKEY_DEVICE`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `PAT_GITHUB` for worker dispatches).
+2. Add environment secrets (`AIRTABLE_*`, `TRMNL_WEBHOOK_URL`, `TRMNL_DEVICE_API_KEY`, `TRMNL_PLUGIN_ID`, `VOICEMONKEY_TOKEN`, `VOICEMONKEY_DEVICE`, `FLIC_WEBHOOK_SECRET`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `PAT_GITHUB` for worker dispatches).
 3. GitHub Actions automatically routes `sync.yml` and `deploy-worker.yml` to the matching environment and Cloudflare Worker (`water-me-please-dev` vs. `water-me-please`).
 
 ### 4. Set up your Airtable table
